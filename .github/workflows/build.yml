@@ -14,7 +14,7 @@ jobs:
 
       - name: Clone LineageOS 20 exynos9820 kernel source
         run: |
-          GH="https://github.com"
+          GH="https://github.""com"
           git clone --depth=1 -b lineage-20 "$GH/LineageOS/android_kernel_samsung_exynos9820.git" kernel
 
       - name: Integrate KernelSU-Next (legacy 4.14)
@@ -27,7 +27,7 @@ jobs:
           echo "CONFIG_HAVE_KPROBES=y" >> arch/arm64/configs/exynos9820-beyond1lte_defconfig
           echo "CONFIG_KPROBE_EVENTS=y" >> arch/arm64/configs/exynos9820-beyond1lte_defconfig
 
-            - name: Download AOSP Clang & GCC toolchains
+      - name: Download AOSP Clang & GCC toolchains
         run: |
           GH="https://github.""com"
           GOOG="https://android.""googlesource.com"
@@ -35,7 +35,6 @@ jobs:
           curl -sL "$GOOG/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android13-release/clang-r450784d.tar.gz" | tar -xz -C clang
           git clone --depth=1 -b lineage-19.1 "$GH/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git" gcc64
           git clone --depth=1 -b lineage-19.1 "$GH/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9.git" gcc32
-
 
       - name: Compile kernel
         working-directory: kernel
@@ -46,28 +45,27 @@ jobs:
 
       - name: Package AnyKernel3 zip
         run: |
-          GH="https://github.com"
+          GH="https://github.""com"
           git clone --depth=1 "$GH/osm0sis/AnyKernel3.git" anykernel
           rm -rf anykernel/.git anykernel/modules anykernel/patch anykernel/ramdisk
           cp kernel/out/arch/arm64/boot/Image anykernel/
-          cat << 'EOF' > anykernel/anykernel.sh
-          properties() { '
-          kernel.string=LineageOS-20-KernelSU-Next-beyond1lte
-          do.devicecheck=1
-          do.modules=0
-          do.systemless=1
-          do.cleanup=1
-          do.cleanuponabort=0
-          device.name1=beyond1lte
-          device.name2=SM-G973F
-          '; }
-          block=/dev/block/by-name/boot;
-          is_slot_device=0;
-          ramdisk_compression=auto;
-          . tools/ak3-core.sh;
-          dump_boot;
-          write_boot;
-          EOF
+          printf '%s\n' \
+            "properties() { '" \
+            "kernel.string=LineageOS-20-KernelSU-Next-beyond1lte" \
+            "do.devicecheck=1" \
+            "do.modules=0" \
+            "do.systemless=1" \
+            "do.cleanup=1" \
+            "do.cleanuponabort=0" \
+            "device.name1=beyond1lte" \
+            "device.name2=SM-G973F" \
+            "'; }" \
+            "block=/dev/block/by-name/boot;" \
+            "is_slot_device=0;" \
+            "ramdisk_compression=auto;" \
+            ". tools/ak3-core.sh;" \
+            "dump_boot;" \
+            "write_boot;" > anykernel/anykernel.sh
           cd anykernel && zip -r9 ../Lineage20-beyond1lte-KernelSU-Next.zip *
 
       - name: Upload flashable zip
