@@ -17,15 +17,48 @@ jobs:
           GH="https://github.""com"
           git clone --depth=1 -b lineage-20 "$GH/LineageOS/android_kernel_samsung_exynos9820.git" kernel
 
-      - name: Integrate KernelSU-Next (legacy 4.14)
+            - name: Integrate KernelSU-Next (legacy 4.14)
         working-directory: kernel
         run: |
           RAW="https://raw.""githubusercontent.com"
           curl -LSs "$RAW/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s legacy
+          cat << 'EOF' >> fs/namespace.c
+
+          static int can_umount(const struct path *path, int flags)
+          {
+          	struct mount *mnt = real_mount(path->mnt);
+          	if (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))
+          		return -EINVAL;
+          	if (!may_mount())
+          		return -EPERM;
+          	if (path->dentry != path->mnt->mnt_root)
+          		return -EINVAL;
+          	if (!check_mnt(mnt))
+          		return -EINVAL;
+          	if (mnt->mnt.mnt_flags & MNT_LOCKED)
+          		return -EINVAL;
+          	if (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))
+          		return -EPERM;
+          	return 0;
+          }
+
+          int path_umount(struct path *path, int flags)
+          {
+          	struct mount *mnt = real_mount(path->mnt);
+          	int ret;
+          	ret = can_umount(path, flags);
+          	if (!ret)
+          		ret = do_umount(mnt, flags);
+          	dput(path->dentry);
+          	mntput_no_expire(mnt);
+          	return ret;
+          }
+          EOF
           echo "CONFIG_KSU=y" >> arch/arm64/configs/exynos9820-beyond1lte_defconfig
           echo "CONFIG_KPROBES=y" >> arch/arm64/configs/exynos9820-beyond1lte_defconfig
           echo "CONFIG_HAVE_KPROBES=y" >> arch/arm64/configs/exynos9820-beyond1lte_defconfig
           echo "CONFIG_KPROBE_EVENTS=y" >> arch/arm64/configs/exynos9820-beyond1lte_defconfig
+
 
       - name: Download AOSP Clang & GCC toolchains
         run: |
