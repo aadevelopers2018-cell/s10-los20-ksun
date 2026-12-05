@@ -10,14 +10,14 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libncurses5-dev lz4 python3 unzip zip
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libncurses5-dev lz4 python3 python-is-python3 unzip zip
 
       - name: Clone LineageOS 20 exynos9820 kernel source
         run: |
           GH="https://github.""com"
           git clone --depth=1 -b lineage-20 "$GH/LineageOS/android_kernel_samsung_exynos9820.git" kernel
 
-      - name: Integrate KernelSU-Next (legacy 4.14)
+      - name: Integrate KernelSU-Next (manual hooks, no KPROBES)
         working-directory: kernel
         run: |
           RAW="https://raw.""githubusercontent.com"
@@ -53,10 +53,37 @@ jobs:
             "    mntput_no_expire(mnt);" \
             "    return ret;" \
             "}" >> fs/namespace.c
+          python3 - << 'PY'
+          def patch(path, anchor, snippet):
+              with open(path, 'r') as f:
+                  s = f.read()
+              assert anchor in s, f"Missing anchor in {path}"
+              s = s.replace(anchor, snippet + "\n" + anchor, 1)
+              with open(path, 'w') as f:
+                  f.write(s)
+
+          patch("fs/exec.c",
+                "return do_execveat_common(AT_FDCWD, filename, argv, envp, 0);",
+                "#ifdef CONFIG_KSU\nextern bool ksu_execveat_hook __read_mostly;\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\nextern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\nif (unlikely(ksu_execveat_hook))\n    ksu_handle_execveat((int *)AT_FDCWD, &filename, &argv, &envp, 0);\nelse\n    ksu_handle_execveat_sucompat((int *)AT_FDCWD, &filename, &argv, &envp, 0);\n#endif")
+
+          patch("fs/open.c",
+                "return do_faccessat(dfd, filename, mode);",
+                "#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\nksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif")
+
+          patch("fs/read_write.c",
+                "return ksys_read(fd, buf, count);",
+                "#ifdef CONFIG_KSU\nextern bool ksu_vfs_read_hook __read_mostly;\nextern int ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr);\nif (unlikely(ksu_vfs_read_hook))\n    ksu_handle_sys_read(fd, &buf, &count);\n#endif")
+
+          patch("fs/stat.c",
+                "int vfs_statx(int dfd, const char __user *filename, int flags,",
+                "#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif")
+
+          patch("fs/stat.c",
+                "if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |",
+                "#ifdef CONFIG_KSU\nksu_handle_stat(&dfd, &filename, &flags);\n#endif")
+          PY
           echo "CONFIG_KSU=y" >> arch/arm64/configs/exynos9820-beyond1lte_defconfig
-          echo "CONFIG_KPROBES=y" >> arch/arm64/configs/exynos9820-beyond1lte_defconfig
-          echo "CONFIG_HAVE_KPROBES=y" >> arch/arm64/configs/exynos9820-beyond1lte_defconfig
-          echo "CONFIG_KPROBE_EVENTS=y" >> arch/arm64/configs/exynos9820-beyond1lte_defconfig
+          echo "# CONFIG_KPROBES is not set" >> arch/arm64/configs/exynos9820-beyond1lte_defconfig
 
       - name: Download AOSP Clang & GCC toolchains
         run: |
@@ -80,6 +107,7 @@ jobs:
           git clone --depth=1 "$GH/osm0sis/AnyKernel3.git" anykernel
           rm -rf anykernel/.git anykernel/modules anykernel/patch anykernel/ramdisk
           cp kernel/out/arch/arm64/boot/Image anykernel/
+          BOOTBLK="/dev/block/platform/13d60000.ufs/by-name/boot"
           printf '%s\n' \
             "properties() { '" \
             "kernel.string=LineageOS-20-KernelSU-Next-beyond1lte" \
@@ -91,16 +119,16 @@ jobs:
             "device.name1=beyond1lte" \
             "device.name2=SM-G973F" \
             "'; }" \
-            "block=/dev/block/by-name/boot;" \
+            "block=$BOOTBLK;" \
             "is_slot_device=0;" \
             "ramdisk_compression=auto;" \
             ". tools/ak3-core.sh;" \
             "dump_boot;" \
             "write_boot;" > anykernel/anykernel.sh
-          cd anykernel && zip -r9 ../Lineage20-beyond1lte-KernelSU-Next.zip *
+          cd anykernel && zip -r9 ../Lineage20-beyond1lte-KernelSU-Next-v2.zip *
 
       - name: Upload flashable zip
         uses: actions/upload-artifact@v4
         with:
-          name: Lineage20-beyond1lte-KernelSU-Next
-          path: Lineage20-beyond1lte-KernelSU-Next.zip
+          name: Lineage20-beyond1lte-KernelSU-Next-v2
+          path: Lineage20-beyond1lte-KernelSU-Next-v2.zip
