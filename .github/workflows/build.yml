@@ -77,14 +77,17 @@ jobs:
       - name: Download AOSP Clang (r450784d) & GCC toolchains
         run: |
           GH="https://github.""com"
-          git clone --depth=1 "$GH/droidian/android-platform-prebuilts-clang-host-linux-x86-33.git" clang-repo
+          GOOG="https://android.""googlesource.com"
+          mkdir -p clang gcc64 gcc32
+          curl -fSL --retry 5 "$GOOG/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android13-release/clang-r450784d.tar.gz" -o clang.tar.gz
+          tar -xzf clang.tar.gz -C clang
           git clone --depth=1 -b lineage-19.1 "$GH/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git" gcc64
           git clone --depth=1 -b lineage-19.1 "$GH/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9.git" gcc32
 
       - name: Compile kernel with exact working_config.txt
         working-directory: kernel
         run: |
-          export PATH="$GITHUB_WORKSPACE/clang-repo/clang-r450784d/bin:$GITHUB_WORKSPACE/gcc64/bin:$GITHUB_WORKSPACE/gcc32/bin:$PATH"
+          export PATH="$GITHUB_WORKSPACE/clang/bin:$GITHUB_WORKSPACE/gcc64/bin:$GITHUB_WORKSPACE/gcc32/bin:$PATH"
           mkdir -p out
           cp "$GITHUB_WORKSPACE/working_config.txt" out/.config
           ./scripts/config --file out/.config -e CONFIG_KSU -d CONFIG_KPROBES
