@@ -1,3 +1,26 @@
+name: Build LineageOS 20 KernelSU-Next (beyond1lte)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository config
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libncurses5-dev lz4 python3 python-is-python3 unzip zip
+
+      - name: Clone exact LineageOS 20 commit d6b3f0e36572
+        run: |
+          GH="https://github.""com"
+          git clone -b lineage-20 "$GH/LineageOS/android_kernel_samsung_exynos9820.git" kernel
+          cd kernel && git checkout d6b3f0e36572
+
       - name: Integrate KernelSU-Next (v1.0.5 non-GKI 4.14, no read deadlock)
         working-directory: kernel
         run: |
@@ -50,3 +73,37 @@
           sub("fs/stat.c", r"(int vfs_statx\([^\)]+\))", r"#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif\n\1")
           sub("fs/stat.c", r"(if \(\(flags & ~\(AT_SYMLINK_NOFOLLOW \| AT_NO_AUTOMOUNT \|)", r"#ifdef CONFIG_KSU\n\tksu_handle_stat(&dfd, &filename, &flags);\n#endif\n\t\1")
           '
+
+      - name: Download AOSP Clang (r450784d) & GCC toolchains
+        run: |
+          GH="https://github.""com"
+          GOOG="https://android.""googlesource.com"
+          mkdir -p clang gcc64 gcc32
+          curl -fSL --retry 5 "$GOOG/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android13-release/clang-r450784d.tar.gz" -o clang.tar.gz
+          tar -xzf clang.tar.gz -C clang
+          git clone --depth=1 -b lineage-19.1 "$GH/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git" gcc64
+          git clone --depth=1 -b lineage-19.1 "$GH/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9.git" gcc32
+
+      - name: Compile kernel with exact working_config.txt
+        working-directory: kernel
+        run: |
+          export PATH="$GITHUB_WORKSPACE/clang/bin:$GITHUB_WORKSPACE/gcc64/bin:$GITHUB_WORKSPACE/gcc32/bin:$PATH"
+          mkdir -p out
+          cp "$GITHUB_WORKSPACE/working_config.txt" out/.config
+          ./scripts/config --file out/.config -e CONFIG_KSU -d CONFIG_KPROBES
+          make -j$(nproc) O=out ARCH=arm64 olddefconfig
+          make -j$(nproc) O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-androideabi- KCFLAGS="-Wno-declaration-after-statement" Image || make -j1 O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-androideabi- KCFLAGS="-Wno-declaration-after-statement" Image
+
+      - name: Package AnyKernel3 zip
+        run: |
+          GH="https://github.""com"
+          git clone --depth=1 "$GH/osm0sis/AnyKernel3.git" anykernel
+          rm -rf anykernel/.git anykernel/modules anykernel/patch anykernel/ramdisk
+          cp kernel/out/arch/arm64/boot/Image anykernel/
+          cd anykernel && zip -r9 ../Lineage20-beyond1lte-KernelSU-Next-v6.zip *
+
+      - name: Upload flashable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lineage20-beyond1lte-KernelSU-Next-v6
+          path: Lineage20-beyond1lte-KernelSU-Next-v6.zip
