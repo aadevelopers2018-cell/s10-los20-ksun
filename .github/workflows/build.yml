@@ -21,59 +21,6 @@ jobs:
           git clone -b lineage-20 "$GH/LineageOS/android_kernel_samsung_exynos9820.git" kernel
           cd kernel && git checkout d6b3f0e36572
 
-      - name: Integrate KernelSU-Next (v1.0.5 non-GKI 4.14)
-        working-directory: kernel
-        run: |
-          RAW="https://raw.""githubusercontent.com"
-          curl -LSs "$RAW/KernelSU-Next/KernelSU-Next/v1.0.5/kernel/setup.sh" | bash -s v1.0.5
-          sed -i 's/bool ksu_vfs_read_hook __read_mostly = true;/bool ksu_vfs_read_hook __read_mostly = false;/g' drivers/kernelsu/ksud.c
-          printf '%s\n' \
-            "" \
-            "static int can_umount(const struct path *path, int flags)" \
-            "{" \
-            "    struct mount *mnt = real_mount(path->mnt);" \
-            "    if (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))" \
-            "        return -EINVAL;" \
-            "    if (!may_mount())" \
-            "        return -EPERM;" \
-            "    if (path->dentry != path->mnt->mnt_root)" \
-            "        return -EINVAL;" \
-            "    if (!check_mnt(mnt))" \
-            "        return -EINVAL;" \
-            "    if (mnt->mnt.mnt_flags & MNT_LOCKED)" \
-            "        return -EINVAL;" \
-            "    if (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))" \
-            "        return -EPERM;" \
-            "    return 0;" \
-            "}" \
-            "" \
-            "int path_umount(struct path *path, int flags)" \
-            "{" \
-            "    struct mount *mnt = real_mount(path->mnt);" \
-            "    int ret;" \
-            "    ret = can_umount(path, flags);" \
-            "    if (!ret)" \
-            "        ret = do_umount(mnt, flags);" \
-            "    dput(path->dentry);" \
-            "    mntput_no_expire(mnt);" \
-            "    return ret;" \
-            "}" >> fs/namespace.c
-          python3 -c '
-          import re
-          def sub(p, pat, rep):
-              s = open(p).read()
-              ns, n = re.subn(pat, rep, s, count=1, flags=re.M)
-              assert n == 1, p
-              open(p, "w").write(ns)
-              print("Patched", p)
-          sub("fs/exec.c", r"(int do_execve\(struct filename \*filename,)", r"#ifdef CONFIG_KSU\nextern bool ksu_execveat_hook __read_mostly;\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\nextern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n#endif\n\1")
-          sub("fs/exec.c", r"(return do_execveat_common\(AT_FDCWD, filename, argv, envp, 0\);)", r"#ifdef CONFIG_KSU\n\t{\n\t\tint fd = AT_FDCWD;\n\t\tif (unlikely(ksu_execveat_hook))\n\t\t\tksu_handle_execveat(&fd, &filename, &argv, &envp, 0);\n\t\telse\n\t\t\tksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, 0);\n\t}\n#endif\n\t\1")
-          sub("fs/open.c", r"(SYSCALL_DEFINE3\(faccessat,\s*int,\s*dfd,\s*const char __user \*,\s*filename,\s*int,\s*mode\))", r"#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif\n\1")
-          sub("fs/open.c", r"(if \(mode & ~S_IRWXO\))", r"#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif\n\t\1")
-          sub("fs/stat.c", r"(int vfs_statx\([^\)]+\))", r"#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif\n\1")
-          sub("fs/stat.c", r"(if \(\(flags & ~\(AT_SYMLINK_NOFOLLOW \| AT_NO_AUTOMOUNT \|)", r"#ifdef CONFIG_KSU\n\tksu_handle_stat(&dfd, &filename, &flags);\n#endif\n\t\1")
-          '
-
       - name: Download AOSP Clang (r450784d) & GCC toolchains
         run: |
           GH="https://github.""com"
@@ -84,13 +31,13 @@ jobs:
           git clone --depth=1 -b lineage-19.1 "$GH/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git" gcc64
           git clone --depth=1 -b lineage-19.1 "$GH/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9.git" gcc32
 
-      - name: Compile kernel with exact working_config.txt (LLD 14.0.6)
+      - name: Compile clean isolation kernel (v8, no KSU)
         working-directory: kernel
         run: |
           export PATH="$GITHUB_WORKSPACE/clang/bin:$GITHUB_WORKSPACE/gcc64/bin:$GITHUB_WORKSPACE/gcc32/bin:$PATH"
           mkdir -p out
           cp "$GITHUB_WORKSPACE/working_config.txt" out/.config
-          ./scripts/config --file out/.config -e CONFIG_KSU -d CONFIG_KPROBES
+          ./scripts/config --file out/.config -d CONFIG_KSU -d CONFIG_KPROBES
           make -j$(nproc) O=out ARCH=arm64 olddefconfig
           make -j$(nproc) O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-androideabi- KCFLAGS="-Wno-declaration-after-statement" Image || make -j1 O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-androideabi- KCFLAGS="-Wno-declaration-after-statement" Image
 
@@ -100,10 +47,10 @@ jobs:
           git clone --depth=1 "$GH/osm0sis/AnyKernel3.git" anykernel
           rm -rf anykernel/.git anykernel/modules anykernel/patch anykernel/ramdisk
           cp kernel/out/arch/arm64/boot/Image anykernel/
-          cd anykernel && zip -r9 ../Lineage20-beyond1lte-KernelSU-Next-v7.zip *
+          cd anykernel && zip -r9 ../Lineage20-beyond1lte-CleanTest-v8.zip *
 
       - name: Upload flashable zip
         uses: actions/upload-artifact@v4
         with:
-          name: Lineage20-beyond1lte-KernelSU-Next-v7
-          path: Lineage20-beyond1lte-KernelSU-Next-v7.zip
+          name: Lineage20-beyond1lte-CleanTest-v8
+          path: Lineage20-beyond1lte-CleanTest-v8.zip
