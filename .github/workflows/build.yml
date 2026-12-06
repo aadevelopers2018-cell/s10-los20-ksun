@@ -17,11 +17,11 @@ jobs:
           GH="https://github.""com"
           git clone --depth=1 -b lineage-20 "$GH/LineageOS/android_kernel_samsung_exynos9820.git" kernel
 
-      - name: Integrate KernelSU-Next (manual hooks, no KPROBES/RKP/KDP)
+      - name: Integrate KernelSU-Next (v1.0.5 non-GKI 4.14, safe pointer hooks)
         working-directory: kernel
         run: |
           RAW="https://raw.""githubusercontent.com"
-          curl -LSs "$RAW/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s legacy
+          curl -LSs "$RAW/KernelSU-Next/KernelSU-Next/v1.0.5/kernel/setup.sh" | bash -s v1.0.5
           printf '%s\n' \
             "" \
             "static int can_umount(const struct path *path, int flags)" \
@@ -61,8 +61,8 @@ jobs:
               assert n == 1, p
               open(p, "w").write(ns)
               print("Patched", p)
-          sub("fs/exec.c", r"(return do_execveat_common\(AT_FDCWD, filename, argv, envp, 0\);)", r"#ifdef CONFIG_KSU\n\tif (unlikely(ksu_execveat_hook))\n\t\tksu_handle_execveat((int *)AT_FDCWD, &filename, &argv, &envp, 0);\n\telse\n\t\tksu_handle_execveat_sucompat((int *)AT_FDCWD, &filename, &argv, &envp, 0);\n#endif\n\t\1")
-          sub("fs/exec.c", r"(int do_execve\(struct filename \*filename,)", r"#ifdef CONFIG_KSU\nextern bool ksu_execveat_hook __read_mostly;\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, struct user_arg_ptr *argv, struct user_arg_ptr *envp, int *flags);\nextern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, struct user_arg_ptr *argv, struct user_arg_ptr *envp, int *flags);\n#endif\n\1")
+          sub("fs/exec.c", r"(int do_execve\(struct filename \*filename,)", r"#ifdef CONFIG_KSU\nextern bool ksu_execveat_hook __read_mostly;\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\nextern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n#endif\n\1")
+          sub("fs/exec.c", r"(return do_execveat_common\(AT_FDCWD, filename, argv, envp, 0\);)", r"#ifdef CONFIG_KSU\n\t{\n\t\tint fd = AT_FDCWD;\n\t\tif (unlikely(ksu_execveat_hook))\n\t\t\tksu_handle_execveat(&fd, &filename, &argv, &envp, 0);\n\t\telse\n\t\t\tksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, 0);\n\t}\n#endif\n\t\1")
           sub("fs/open.c", r"(SYSCALL_DEFINE3\(faccessat,\s*int,\s*dfd,\s*const char __user \*,\s*filename,\s*int,\s*mode\))", r"#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif\n\1")
           sub("fs/open.c", r"(if \(mode & ~S_IRWXO\))", r"#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif\n\t\1")
           sub("fs/read_write.c", r"(SYSCALL_DEFINE3\(read,\s*unsigned int,\s*fd,\s*char __user \*,\s*buf,\s*size_t,\s*count\)\s*\{\s*struct fd f = fdget_pos\(fd\);)", r"#ifdef CONFIG_KSU\nextern bool ksu_vfs_read_hook __read_mostly;\nextern int ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr);\n#endif\n\1\n#ifdef CONFIG_KSU\n\tif (unlikely(ksu_vfs_read_hook))\n\t\tksu_handle_sys_read(fd, &buf, &count);\n#endif")
@@ -85,9 +85,9 @@ jobs:
         run: |
           export PATH="$GITHUB_WORKSPACE/clang/bin:$GITHUB_WORKSPACE/gcc64/bin:$GITHUB_WORKSPACE/gcc32/bin:$PATH"
           make -j$(nproc) O=out ARCH=arm64 exynos9820-beyond1lte_defconfig
-          ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KSU_MANUAL_HOOK -d CONFIG_KPROBES -d CONFIG_UH -d CONFIG_UH_RKP -d CONFIG_KDP_CRED -d CONFIG_KDP_NS -d CONFIG_SECURITY_DEFEX
+          ./scripts/config --file out/.config -e CONFIG_KSU -d CONFIG_KPROBES -d CONFIG_UH -d CONFIG_UH_RKP -d CONFIG_KDP_CRED -d CONFIG_KDP_NS -d CONFIG_SECURITY_DEFEX
           make -j$(nproc) O=out ARCH=arm64 olddefconfig
-          make -j$(nproc) O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-androideabi- KCFLAGS="-Wno-declaration-after-statement" Image
+          make -j$(nproc) O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-androideabi- KCFLAGS="-Wno-declaration-after-statement" Image || make -j1 O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-androideabi- KCFLAGS="-Wno-declaration-after-statement" Image
 
       - name: Package AnyKernel3 zip
         run: |
@@ -95,10 +95,10 @@ jobs:
           git clone --depth=1 "$GH/osm0sis/AnyKernel3.git" anykernel
           rm -rf anykernel/.git anykernel/modules anykernel/patch anykernel/ramdisk
           cp kernel/out/arch/arm64/boot/Image anykernel/
-          cd anykernel && zip -r9 ../Lineage20-beyond1lte-KernelSU-Next-v3.zip *
+          cd anykernel && zip -r9 ../Lineage20-beyond1lte-KernelSU-Next-v4.zip *
 
       - name: Upload flashable zip
         uses: actions/upload-artifact@v4
         with:
-          name: Lineage20-beyond1lte-KernelSU-Next-v3
-          path: Lineage20-beyond1lte-KernelSU-Next-v3.zip
+          name: Lineage20-beyond1lte-KernelSU-Next-v4
+          path: Lineage20-beyond1lte-KernelSU-Next-v4.zip
